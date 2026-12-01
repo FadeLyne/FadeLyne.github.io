@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prendre rendez-vous</title>
+<style>
+  :root { --bg:#f6f4f0; --card:#fff; --ink:#1c1c1c; --muted:#777; --accent:#1f6f5c; --line:#e5e1d8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:520px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; }
+  .label { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+  .days { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+  .day { flex:0 0 auto; min-width:64px; text-align:center; padding:10px 8px; border:1px solid var(--line); border-radius:12px; background:#fff; cursor:pointer; font:inherit; color:inherit; }
+  .day b { display:block; font-size:20px; }
+  .day small { color:var(--muted); font-size:12px; }
+  .day.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .day.on small { color:#d8efe8; }
+  .slots { display:grid; grid-template-columns:repeat(auto-fill,minmax(80px,1fr)); gap:8px; }
+  .slot { padding:12px 0; border:1px solid var(--line); border-radius:10px; background:#fff; font:inherit; font-weight:600; cursor:pointer; color:inherit; }
+  .slot.on, .opt.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .opts { display:flex; gap:8px; flex-wrap:wrap; }
+  .opt { flex:1 1 auto; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; font:inherit; font-weight:600; cursor:pointer; color:inherit; }
+  .opt small { display:block; font-weight:400; opacity:.8; font-size:12px; margin-top:2px; }
+  input { width:100%; padding:12px; border:1px solid var(--line); border-radius:10px; font:inherit; margin-bottom:10px; background:#fff; }
+  button.go { width:100%; padding:14px; border:0; border-radius:12px; background:var(--accent); color:#fff; font:inherit; font-weight:700; font-size:16px; cursor:pointer; margin-top:4px; }
+  button.go:disabled { opacity:.5; }
+  .msg { padding:12px; border-radius:10px; margin-top:10px; }
+  .err { background:#fde8e6; color:#8a1f12; }
+  .ok { text-align:center; }
+  .ok .big { font-size:44px; }
+  .muted { color:var(--muted); }
+  .hide { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Prendre rendez-vous</h1>
+  <p class="sub" id="sub">Chargement des disponibilités…</p>
+
+  <div id="app" class="hide">
+    <div class="card">
+      <p class="label">1. Où ?</p>
+      <div class="opts" id="lieu">
+        <button class="opt" data-v="salon">Au salon</button>
+        <button class="opt" data-v="domicile">À domicile</button>
+      </div>
+      <p class="muted" id="adrSalon" style="font-size:13px;margin:8px 0 0"></p>
+      <input id="adresse" class="hide" placeholder="Ton adresse complète" autocomplete="street-address" style="margin:10px 0 0">
+      <p class="label" style="margin-top:16px">2. Prestation</p>
+      <div class="opts" id="presta"></div>
+    </div>
+    <div class="card">
+      <p class="label">3. Choisis un jour</p>
+      <div class="days" id="days"></div>
+    </div>
+    <div class="card">
+      <p class="label">4. Choisis une heure</p>
+      <div class="slots" id="slots"></div>
+    </div>
+    <div class="card">
+      <p class="label">5. Tes coordonnées</p>
+      <input id="nom" placeholder="Prénom et nom" autocomplete="name">
+      <input id="tel" placeholder="Téléphone" type="tel" autocomplete="tel">
+      <button class="go" id="go" disabled>Réserver</button>
+      <div id="err" class="msg err hide"></div>
+    </div>
+  </div>
+
+  <div id="done" class="card ok hide">
+    <div class="big">✅</div>
+    <h2>C'est réservé !</h2>
+    <p id="recap"></p>
+    <p class="muted">À bientôt.</p>
+  </div>
+</main>
+
+<script>
+const API_URL = "https://script.google.com/macros/s/AKfycby0bQ9HMnk6NGF0HCzLmS61bj61UKdNIO1LVUnZEJFtiAIwVJEbqE0uKRU4k0uuCj1r/exec";
+
+const $ = id => document.getElementById(id);
+let data = null, jourSel = null, heureSel = null, prestaSel = null, lieuSel = null;
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+const fmtJour = iso => {
+  const d = new Date(iso + "T12:00:00");
+  return {
+    court: d.toLocaleDateString("fr-FR", { weekday: "short" }).replace(".", ""),
+    num: d.getDate(),
+    mois: d.toLocaleDateString("fr-FR", { month: "short" }).replace(".", ""),
+    long: d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })
+  };
+};
+const fmtDuree = m => m >= 60 ? Math.floor(m / 60) + "h" + (m % 60 ? String(m % 60).padStart(2, "0") : "") : m + " min";
+
+function prix(p) {
+  const t = data.tarifs && data.tarifs[lieuSel === "domicile" ? "domicile" : "salon"];
+  return t && t[p] != null ? t[p] + " €" : "";
+}
+function slotsDuJour(date) {
+  const j = data.jours.find(x => x.date === date);
+  return j && prestaSel ? (j.creneaux[prestaSel] || []) : [];
+}
+function joursDispo() {
+  return prestaSel ? data.jours.filter(j => (j.creneaux[prestaSel] || []).length) : data.jours;
+}
+
+function renderPresta() {
+  const box = $("presta"); box.innerHTML = "";
+  (data.prestations || []).forEach(p => {
+    const b = el("button", "opt" + (p === prestaSel ? " on" : ""), p);
+    const info = [prix(p), data.durees && data.durees[p] ? fmtDuree(data.durees[p]) : ""].filter(Boolean).join(" · ");
+    if (info) b.append(el("small", null, info));
+    b.onclick = () => { prestaSel = p; heureSel = null; renderPresta(); renderDays(); renderSlots(); check(); };
+    box.append(b);
+  });
+}
+
+function renderDays() {
+  const box = $("days"); box.innerHTML = "";
+  const jours = joursDispo();
+  if (!jours.find(j => j.date === jourSel)) jourSel = jours[0] ? jours[0].date : null;
+  jours.forEach(j => {
+    const f = fmtJour(j.date);
+    const b = el("button", "day" + (j.date === jourSel ? " on" : ""));
+    b.append(el("small", null, f.court), el("b", null, f.num), el("small", null, f.mois));
+    b.onclick = () => { jourSel = j.date; heureSel = null; renderDays(); renderSlots(); check(); };
+    box.append(b);
+  });
+}
+
+function renderSlots() {
+  const box = $("slots"); box.innerHTML = "";
+  if (!prestaSel) { box.append(el("p", "muted", "Choisis d'abord une prestation.")); return; }
+  const slots = slotsDuJour(jourSel);
+  if (!slots.length) { box.append(el("p", "muted", "Plus de créneau ce jour-là.")); return; }
+  slots.forEach(h => {
+    const b = el("button", "slot" + (h === heureSel ? " on" : ""), h.replace(":", "h"));
+    b.onclick = () => { heureSel = h; renderSlots(); check(); };
+    box.append(b);
+  });
+}
+
+function check() {
+  $("go").disabled = !(jourSel && heureSel && prestaSel && lieuSel && $("nom").value.trim() && $("tel").value.trim()
+    && (lieuSel !== "domicile" || $("adresse").value.trim()));
+}
+$("nom").oninput = check; $("tel").oninput = check; $("adresse").oninput = check;
+
+document.querySelectorAll("#lieu .opt").forEach(b => b.onclick = () => {
+  lieuSel = b.dataset.v;
+  document.querySelectorAll("#lieu .opt").forEach(x => x.classList.toggle("on", x === b));
+  $("adresse").classList.toggle("hide", lieuSel !== "domicile");
+  $("adrSalon").textContent = lieuSel === "salon" ? "📍 " + (data.adresseSalon || "") : "";
+  renderPresta(); check();
+});
+
+async function charger() {
+  const r = await fetch(API_URL);
+  const d = await r.json();
+  if (!d.ok) throw new Error(d.erreur);
+  return d;
+}
+
+async function load() {
+  try {
+    data = await charger();
+    if (!data.jours.length) { $("sub").textContent = "Aucun créneau disponible pour le moment."; return; }
+    $("sub").textContent = data.nom ? "Coiffure & barbe – " + data.nom : "";
+    renderPresta(); renderDays(); renderSlots();
+    $("app").classList.remove("hide");
+  } catch (e) {
+    $("sub").textContent = "Impossible de charger les disponibilités. Réessaie dans un instant.";
+  }
+}
+
+$("go").onclick = async () => {
+  $("go").disabled = true; $("go").textContent = "Réservation…"; $("err").classList.add("hide");
+  const q = new URLSearchParams({ action: "book", date: jourSel, heure: heureSel,
+    nom: $("nom").value.trim(), tel: $("tel").value.trim(), presta: prestaSel, lieu: lieuSel, adresse: $("adresse").value.trim() });
+  try {
+    const res = await fetch(API_URL + "?" + q.toString()).then(r => r.json());
+    if (!res.ok) throw new Error(res.erreur);
+    $("app").classList.add("hide"); $("sub").classList.add("hide");
+    $("recap").textContent = prestaSel + " (" + prix(prestaSel) + ") — " + fmtJour(jourSel).long + " à " + heureSel.replace(":", "h") +
+      (lieuSel === "domicile" ? " — à domicile" : " — au salon, " + (data.adresseSalon || ""));
+    $("done").classList.remove("hide");
+  } catch (e) {
+    $("err").textContent = e.message || "Erreur, réessaie.";
+    $("err").classList.remove("hide");
+    $("go").textContent = "Réserver";
+    try { data = await charger(); heureSel = null; renderDays(); renderSlots(); } catch (_) {}
+    check();
+  }
+};
+
+load();
+</script>
+</body>
+</html>
